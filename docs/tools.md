@@ -1,122 +1,77 @@
 # Инструменты проекта
 
 Справочник по библиотекам и методам, которые использованы в ноутбуках: что вызвано,
-с какими параметрами и что это дало. Версии — из `requirements.txt`.
+на какой стадии, для чего и с каким наблюдаемым результатом. Сводка нужна как быстрый
+индекс: где в проекте искать пример конкретного приёма.
 
----
+## Анализ и визуализация (стадия 1)
 
-## 1. Библиотеки
-
-| Библиотека | Версия | Где применена | Что делает в проекте |
+| Инструмент | Где | Зачем | Наблюдаемый результат |
 |---|---|---|---|
-| `pandas` | 2.3.3 | все стадии | Чтение CSV и parquet, таблицы, группировки, сводки |
-| `numpy` | 2.3.5 | все стадии | Массивы, логарифмы, процентили, сэмплирование без внешних библиотек |
-| `scikit-learn` | 1.9.1 | стадии 1, 3–8 | Модели, пайплайны, метрики, схемы проверки, поиск гиперпараметров |
-| `scipy` | 1.16.3 | стадии 1, 6 | Статистические тесты и распределения для случайного поиска |
-| `matplotlib` | 3.10.0 | стадии 1, 7 | Базовые графики и настройка осей |
-| `seaborn` | 0.13.2 | стадии 1, 7 | Гистограммы с KDE, box и violin, тепловые карты |
-| `phik` | 0.12.5 | стадия 1 | Матрица связей φk, работающая с числами и категориями |
-| `lifelines` | 0.30.3 | стадия 1, дашборд | Кривые выживаемости Kaplan — Meier |
-| `ydata-profiling` | 4.18.4 | стадия 1 | Автоматический отчёт о качестве данных |
-| `optuna` | 5.1.0 | стадия 5 | Байесовская оптимизация гиперпараметров |
-| `pyarrow` | 26.0.1 | стадии 1–8 | Движок parquet: обмен данными между стадиями |
-| `kagglehub` | 1.0.3 | стадия 1 | Первичная загрузка набора данных |
-| `streamlit` | 1.67.0 | `cirrhosis_dashboard.py` | Интерактивный дашборд с результатами модели |
+| `pandas` (`read_csv`, `info`, `describe`, `value_counts`) | Stage 1 | Загрузка, первичный осмотр, баланс классов | 7 905 × 19, пропусков 0, бинарная цель `Event`: 62.8 % / 37.2 % |
+| `numpy` (`log1p`, маски) | Stage 1, 7 | Лог-преобразование скошенных признаков, инженерия признаков | Асимметрия `bili_alb` 3.44 → 1.97 после логарифма |
+| `matplotlib` / `seaborn` | Stage 1, 3–7 | Гистограммы, box/violin, матрицы ошибок, кривые | Визуальная проверка распределений и качества моделей |
+| `scipy.stats` (Пирсон, Спирман, χ², Kruskal-Wallis) | Stage 1, 2 | Проверка связей, нормальности и различий между группами | Пирсон vs Спирман разрыв ≤ 0.023; сильнейшая пара признаков 0.538 |
+| `phik` (φk) | Stage 1 | Корреляция смешанных типов на итоговом наборе | Пара «отёки ↔ асцит» 0.635; после проверки оставлены отёки |
+| `lifelines` (Kaplan-Meier) | Stage 1 | Кривые выживаемости по `Status` и `Stage` | Стадия фиброза разделяет кривые выживаемости |
+| `ydata-profiling` | Stage 1 | Автоматический HTML-отчёт качества данных | `cirrhosis_eda_report.html` |
 
-`imbalanced-learn` в окружении нет: сокращение и воспроизводство выборки в стадии 3
-сделаны на `numpy`. Это осознанно — лишняя зависимость ради двух операций не нужна.
+## Проверка предпосылок и базовая модель (стадии 2–3)
 
----
+| Инструмент | Где | Зачем | Наблюдаемый результат |
+|---|---|---|---|
+| Корреляционный анализ (Пирсон / Спирман) | Stage 2 | Быстрая проверка предпосылок линейной регрессии | max |r| = 0.531 (`log_Bilirubin`), разрыв ≤ 0.023 |
+| `LogisticRegression` (бинарная, `lbfgs`) | Stage 3 | Базовая модель-классификатор | ROC-AUC 0.8788, лог-потеря 0.4257, F-мера 0.7307, доля верных 0.8128 |
+| `train_test_split(stratify=y)` | Stage 3–7 | Честное разбиение 75/25 | Контроль: 1 977 строк, 735 событий |
+| `cross_val_predict` | Stage 3, 4, 7 | Out-of-fold вероятности для выбора порога | Порог выбирается без подглядывания в тест |
+| Метрики `sklearn.metrics` | Stage 3–8 | ROC-AUC, PR-AUC, Брайер, лог-потеря, F-мера, полнота, точность | Единая таблица сравнения на общем контроле |
+| `calibration_curve` / децильный разбор | Stage 3 | Проверка калибровки вероятностей | MAE 0.0209, Брайер 0.1333 |
+| `permutation_importance` | Stage 3, 8 | Важность признаков по падению метрики | Топ: `Prothrombin`, `log_Bilirubin`, `log_Copper` |
 
-## 2. Методы по стадиям
+## Полиномиальные признаки и регуляризация (стадия 4)
 
-### Стадия 1. Анализ данных
+| Инструмент | Где | Зачем | Наблюдаемый результат |
+|---|---|---|---|
+| `PolynomialFeatures(degree=2, include_bias=False)` | Stage 4–7 | Квадраты и попарные произведения | 15 → 135 столбцов (стадия 4), 22 → 275 (стадия 7) |
+| `StandardScaler` / `RobustScaler` | Stage 4–7 | Масштабирование до полинома и модели | Без масштабирования лог-потеря 0.5047, с `RobustScaler` 0.4087 |
+| `LogisticRegression(penalty='l1'/'l2'/'elasticnet', solver='saga')` | Stage 4–7 | Регуляризация и отбор коэффициентов | L1: 29/132 обнулено, лог-потеря 0.4162 |
+| `Pipeline` | Stage 4–8 | Склейка подготовки и модели в один объект | Исключает утечку предобработки |
+| `StratifiedKFold` + `GridSearchCV` | Stage 4, 5, 6 | Подбор гиперпараметров на train | Лучший L1: `degree=2, C=0.1`; ElasticNet: `C=0.03, l1_ratio=0.5` |
 
-| Метод | Вызов в проекте | Что дал |
-|---|---|---|
-| `pd.read_csv` | `pd.read_csv(f'{local_dir}/train.csv', index_col=0)` | 7 905 строк × 19 столбцов |
-| `DataFrame.phik_matrix` | `phik_matrix(interval_cols=num_cols, njobs=1)` | Связь каждого признака с `Status`; пара «отёки ↔ асцит» 0.635 |
-| `mutual_info_classif` | `mutual_info_classif(X_enc, y_num, discrete_features=disc, random_state=RANDOM_STATE)` | Подтвердила бесполезность `Drug`: 0.0004 |
-| `chi2_contingency` | `chi2_contingency(tab)` | Исходы в группах препарата и плацебо неразличимы: p = 0.053 |
-| `kruskal` | `kruskal(*[X.loc[y == g, c].values for g in ['C', 'CL', 'D']])` | Сравнение распределений признака между тремя классами |
-| `stats.shapiro`, `stats.normaltest` | `stats.shapiro(s_sample).pvalue`, `stats.normaltest(s).pvalue` | Почти все числовые признаки отличаются от нормального распределения |
-| `stats.zscore` | `np.abs(stats.zscore(df[num_cols], nan_policy='omit')) > 3` | Второе правило поиска выбросов |
-| `KaplanMeierFitter.fit` | `kmf.fit(durations=group['N_Days'], event_observed=(group['Status'] == 'D'), label=f'Stage={stage}')` | Кривые выживаемости по стадиям расходятся |
-| `cross_val_score` с `LinearRegression` | `cross_val_score(LinearRegression(), X_nd, y_nd, cv=5, scoring='r2').mean()` | Период наблюдения объясняется клиникой на 0.225, со статусом — на 0.234 |
-| `StratifiedKFold` + `cross_val_score` | `cv=folds, scoring='accuracy'` | Спорная пара: с асцитом 0.8000, без асцита 0.7997, без отёков 0.7958 |
-| `ProfileReport` | `ProfileReport(df_clean, title=..., explorative=True, correlations={'phi_k': {'calculate': True}})` | HTML-отчёт по качеству данных |
+## Подбор гиперпараметров (стадии 5–6)
 
-### Стадия 2. Проверка применимости линейной регрессии
+| Инструмент | Где | Зачем | Наблюдаемый результат |
+|---|---|---|---|
+| `GridSearchCV` | Stage 5, 6 | Полный перебор сетки | 400 обучений, лог-потеря CV 0.4091–0.4101 |
+| `optuna` (`TPESampler`) | Stage 5 | Байесовская оптимизация | 125 обучений, лог-потеря CV 0.4101, качество как у сетки |
+| `RandomizedSearchCV` | Stage 6 | Случайная выборка комбинаций | 125 обучений, CV 0.4130 |
+| `HalvingGridSearchCV` | Stage 6 | Последовательный отсев по сетке | 750 обучений, CV 0.4101, 7.5 с |
+| `HalvingRandomSearchCV` | Stage 6 | Случайный отсев | 95 обучений, CV 0.4210, 1.2 с |
 
-| Метод | Вызов в проекте | Что дал |
-|---|---|---|
-| `Series.corr` (Пирсон) | `X.corrwith(y).sort_values(key=abs, ascending=False)` | Максимум \|r\| = 0.534 у `log_Bilirubin` |
-| `Series.corr(method='spearman')` | `X[f].corr(y, method='spearman')` | Разрыв с Пирсоном не больше 0.024 — связи почти линейны |
-| `DataFrame.corr` | `X.corr()` и отбор верхнего треугольника | Сильнейшая пара `log_Bilirubin ↔ log_Copper` 0.538, пар выше 0.6 нет |
+## Проверка устойчивости и утечки (стадия 6)
 
-Модели на этой стадии не обучаются: проверяются только предпосылки метода.
+| Инструмент | Где | Зачем | Наблюдаемый результат |
+|---|---|---|---|
+| 20 разбиений (`random_state` 0–19) | Stage 6 | Оценка разброса качества | Лог-потеря 0.3954–0.4380 (разброс 0.0427), доля верных 0.8093–0.8280 |
+| `KFold` vs `StratifiedKFold` | Stage 6 | Влияние стратификации на блоки | std доли события 0.00476 vs 0.00015 (в 31 раз устойчивее) |
+| `LeaveOneOut` | Stage 6 | Предел по числу блоков | 0.8050 за 1.01 с против 0.8000 за 0.03 с на 200 строках |
+| `RepeatedStratifiedKFold` | Stage 6 | Уточнение оценки повторениями | Ошибка среднего 0.0113 → 0.0032 (в 3.55 раза) |
+| `SelectKBest` внутри/вне пайплайна | Stage 6 | Демонстрация утечки отбора | Утечка −0.01158 по лог-потере на 300 строках |
 
-### Стадия 3. Базовая модель и редкий класс
+## Клинические признаки и финальная модель (стадии 7–8)
 
-| Метод | Вызов в проекте | Что дал |
-|---|---|---|
-| `train_test_split` | `test_size=0.25, stratify=y, random_state=RANDOM_STATE` | Контрольная часть 1 977 строк, в ней 69 классов `CL` |
-| `LogisticRegression` | `LogisticRegression(max_iter=1000, random_state=RANDOM_STATE)` | Базовая модель: 0.7951 / 0.5322 / 0.5438, полнота `CL` 0.0145 |
-| `class_weight='balanced'` | `LogisticRegression(..., class_weight='balanced')` | Полнота `CL` 0.3913 ценой лог-потери 0.7800 |
-| Сокращение выборки на numpy | `rng.choice(np.where(y_arr == cls)[0], n_min, replace=False)` | 618 строк; полнота `CL` 0.4493, лог-потеря 0.8814 |
-| Воспроизводство выборки | `rng.choice(np.where(y_arr == cls)[0], n_max, replace=True)` | 11 169 строк; полнота `CL` 0.3913 |
-| `accuracy_score`, `balanced_accuracy_score`, `f1_score`, `log_loss`, `recall_score` | Функция `evaluate()` | Единый набор метрик для всех стадий |
-| Порог по контрольной части | `predict_proba` и перебор порога 0.02–0.95 | Порог 0.07: полнота `CL` 0.3478, доля верных 0.7304 |
+| Инструмент | Где | Зачем | Наблюдаемый результат |
+|---|---|---|---|
+| Клинические отношения (APRI, билирубин/альбумин, возраст/тромбоциты) | Stage 7 | Добавить пропорции, недоступные полиному | Прирост лог-потери 0.0019 на паре отношений |
+| Пороговые флаги (`bili_gt_2`, `alb_lt_3_5`, `plt_lt_150`, `pt_gt_12`) | Stage 7 | Границы нормы как явные признаки | Доп. прирост 0.0011; общий прирост семи признаков 0.0021 |
+| `ColumnTransformer` (`RobustScaler` + `passthrough`) | Stage 7, 8 | Разная обработка числовых и бинарных столбцов | `RobustScaler` 0.4087 лучше `StandardScaler` 0.4090 и `MinMaxScaler` 0.4224 |
+| `SplineTransformer` | Stage 7 | Альтернатива полиному | 34 столбца, лог-потеря 0.4171 — хуже полинома 0.4087 |
+| `Pipeline` + `ColumnTransformer` | Stage 8 | Воспроизведение итоговой модели стадии 7 | `assert` подтвердил совпадение метрик на контроле |
 
-### Стадия 4. Полиномы и регуляризация
+## Воспроизводимость и проверка
 
-| Метод | Вызов в проекте | Что дал |
-|---|---|---|
-| `PolynomialFeatures` | `PolynomialFeatures(degree=2, include_bias=False)` | 15 признаков → 135 столбцов |
-| `GridSearchCV` | `GridSearchCV(estimator, grid, scoring='neg_log_loss', cv=CV, n_jobs=-1)` | Подбор `C` по кросс-валидации, без участия контрольной части |
-| `LogisticRegression(penalty='l2')` | `LogisticRegression(penalty='l2', max_iter=5000, ...)` | Лог-потеря 0.5363, обнулённых коэффициентов 0 |
-| `LogisticRegression(penalty='l1', solver='saga')` | `LogisticRegression(penalty='l1', C=0.1, solver='saga', max_iter=5000, tol=1e-3, ...)` | Лог-потеря 0.5296, обнулено 233 из 396 |
-| `LogisticRegression(penalty='elasticnet', solver='saga')` | `LogisticRegression(penalty='elasticnet', solver='saga', l1_ratio=..., ...)` | Лог-потеря 0.5248, обнулено 266 из 396 |
-| `cross_val_predict` | `cross_val_predict(l1_best, X_tr_p, y_train, cv=CV, method='predict_proba')` | Порог `CL` 0.13 по out-of-fold вероятностям: F-мера 0.5954, полнота 0.2319 |
-
-### Стадия 5. Сетка против байесовской оптимизации
-
-| Метод | Вызов в проекте | Что дал |
-|---|---|---|
-| `GridSearchCV` | 80 комбинаций (`degree` × `l1_ratio` × `C`), 5 блоков | 400 обучений, 59.1 с, лог-потеря 0.4991 |
-| `optuna.create_study` | `create_study(direction='minimize', sampler=TPESampler(seed=RANDOM_STATE))` | Воспроизводимый байесовский поиск |
-| `trial.suggest_categorical`, `trial.suggest_float` | `suggest_float('C', 1e-3, 10.0, log=True)` | Непрерывная шкала силы штрафа вместо восьми точек сетки |
-| `study.optimize` | `study.optimize(objective, n_trials=25)` | 125 обучений, 29.9 с, лог-потеря 0.4989 |
-
-### Стадия 6. Пайплайны и схемы проверки
-
-| Метод | Вызов в проекте | Что дал |
-|---|---|---|
-| `Pipeline` | `Pipeline([('scaler', ...), ('poly', ...), ('model', ...)])` | Предобработка обучается внутри блока, утечки нет |
-| `KFold`, `StratifiedKFold` | `n_splits=5, shuffle=True, random_state=RANDOM_STATE` | Разброс доли `CL` по блокам 0.00474 против 0.00033 |
-| `RepeatedStratifiedKFold` | `n_splits=5, n_repeats=5, random_state=RANDOM_STATE` | Ошибка среднего 0.0025 против 0.0077 — уточнение в 3.12 раза |
-| `LeaveOneOut` | `LeaveOneOut()` на 200 строках | 1.61 с против 0.04 с, качество то же; на полном объёме около 46 мин |
-| `GridSearchCV` | `scoring='neg_log_loss', cv=CV, n_jobs=-1` | 400 обучений, 46.1 с, лог-потеря 0.4975 |
-| `RandomizedSearchCV` | `n_iter=25, param_distributions={'model__C': loguniform(1e-3, 10.0), 'model__l1_ratio': uniform(0, 1)}` | 125 обучений, 14.3 с, лог-потеря 0.5022 |
-| `HalvingGridSearchCV` | `factor=2, min_resources=600, random_state=RANDOM_STATE` | 750 обучений, 23.0 с, лог-потеря 0.4959 — лучшая по CV |
-| `HalvingRandomSearchCV` | `n_candidates='exhaust', factor=2, min_resources=600` | 95 обучений, 5.9 с, лог-потеря 0.5047 |
-
-### Стадия 7. Клинические признаки
-
-| Метод | Вызов в проекте | Что дал |
-|---|---|---|
-| `ColumnTransformer` | `ColumnTransformer([('bin', 'passthrough', binaries), ('num', scaler, numerics)])` | Бинарные столбцы не масштабируются |
-| `PolynomialFeatures` | `PolynomialFeatures(degree=2, include_bias=False)` | 22 признака → 275 столбцов |
-| `RobustScaler`, `StandardScaler`, `MinMaxScaler`, `passthrough` | Четыре варианта в одном цикле | Лог-потеря 0.4968 / 0.4969 / 0.5180 / 0.5868 |
-| `LogisticRegression(solver='saga', l1_ratio=1.0, C=0.1)` | `max_iter=5000, tol=1e-3, random_state=RANDOM_STATE` | Итоговая модель стадии |
-| `SplineTransformer` | `SplineTransformer(n_knots=4, degree=2, include_bias=False)` | 34 столбца, лог-потеря 0.5069 — хуже полинома на 0.0101 |
-| `cross_val_score` | `scoring='neg_log_loss', cv=StratifiedKFold(5)` | Среднее и разброс по блокам для всех сравнений |
-| `cross_val_predict` | `method='predict_proba', n_jobs=-1` | Порог `CL` 0.11 по out-of-fold вероятностям |
-
-### Стадия 8. Сводка
-
-| Метод | Вызов в проекте | Что дал |
-|---|---|---|
-| `Pipeline` + `ColumnTransformer` | Повторяется построение итоговой модели стадии 7 | `assert` подтвердил совпадение: 0.8037 / 0.5381 / 0.5316 / 0.5180 |
-
----
+| Инструмент | Где | Зачем | Наблюдаемый результат |
+|---|---|---|---|
+| `RANDOM_STATE = 42` | Stage 2–8 | Фиксация случайности | Сопоставимые разбиения и CV между стадиями |
+| `nbconvert --execute --inplace` | все стадии | Прогон ноутбуков как проверка | Все 8 стадий выполняются без ошибок |
+| `assert` в Stage 8 | Stage 8 | Защита от расхождения чисел | Итоговая модель совпадает с контрольными значениями стадии 7 |
